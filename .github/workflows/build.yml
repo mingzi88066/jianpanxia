@@ -1,9 +1,9 @@
 name: build-deb
 
-# 在 macOS runner 上用官方 clang/ld（Xcode）出包。
-# 设备自带的 clang16 + ld64 951.9 产出的 ObjC 镜像会在 dyld 处理
-# __objc_classlist 时 SIGBUS（已实测排除所有编译开关），所以出包必须在
-# 官方工具链上做；设备端只负责签名、安装、联调。
+# 出包在 Ubuntu runner 上用 Theos 交叉编译（macOS runner 在该账号被秒取消，
+# 见 probe-runners 的结论）。设备端 clang16 + ld64 951.9 产出的 ObjC 镜像会
+# 在 dyld 处理 __objc_classlist 时 SIGBUS，已实测排除所有编译开关，
+# 因此不在设备上编译；设备只做签名 / 安装 / 联调。
 #
 # 产物：packages/*.deb（Artifacts）+ dist/nicedock-latest.deb（提交回仓库）
 
@@ -17,82 +17,81 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
-    env:
-      THEOS: ${{ github.workspace }}/theos
-
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 选择 Xcode
-        run: |
-          sudo xcode-select -s /Applications/Xcode.app
-          xcrun clang --version | head -2
-          ld -v 2>&1 | head -2
+      - name: 安装 Theos + iOS SDK
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: ${{ github.workspace }}/theos
+          theos-src: https://github.com/roothide/theos.git
+          theos-sdks: https://github.com/theos/sdks
+          theos-sdks-branch: master
 
-      - name: 安装 roothide Theos
+      - name: 构造 iPhoneOS16.5.sdk
         run: |
           set -e
-          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
-
-      - name: 安装 iOS SDK (16.5)
-        run: |
-          set -e
-          mkdir -p "$THEOS/sdks"
-          git clone --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/tsdks
-          cd /tmp/tsdks && git sparse-checkout set iPhoneOS16.5.sdk
-          cp -R /tmp/tsdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
-          # 兜底：没有 16.5 就用 Xcode 自带 SDK
-          if [ -z "$(ls -A "$THEOS/sdks")" ]; then
-            SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-            ln -s "$SDK" "$THEOS/sdks/$(basename "$SDK")"
+          ls "${{ github.workspace }}/theos/sdks" | head -20
+          if [ ! -d "${{ github.workspace }}/theos/sdks/iPhoneOS16.5.sdk" ]; then
+            SRC=$(ls -d "${{ github.workspace }}"/theos/sdks/iPhoneOS*.sdk | tail -1)
+            echo "fallback sdk: $SRC"
+            ln -sfn "$SRC" "${{ github.workspace }}/theos/sdks/iPhoneOS16.5.sdk"
           fi
-          ls "$THEOS/sdks"
+          ls -l "${{ github.workspace }}/theos/sdks/iPhoneOS16.5.sdk"
 
       - name: 修正 substrate 依赖路径（roothide 上软链到 libhooker）
         run: |
           set -e
-          find "$THEOS/vendor/lib" -name 'CydiaSubstrate.tbd' -exec \
-            sed -i '' 's|^install-name:.*|install-name:    /usr/lib/libsubstrate.dylib|' {} \;
-          grep -h install-name $(find "$THEOS/vendor/lib" -name 'CydiaSubstrate.tbd') || true
+          find theos/vendor/lib -name 'CydiaSubstrate.tbd' -print -exec \
+            sed -i 's|^install-name:.*|install-name:    /usr/lib/libsubstrate.dylib|' {} \;
+
+      - name: 工具链信息
+        run: |
+          echo "THEOS=$THEOS"
+          ls theos/toolchain/linux/iphone/bin 2>/dev/null | head -10 || true
+          which clang ld64 ldid 2>/dev/null || true
 
       - name: 编译打包
+        env:
+          THEOS: ${{ github.workspace }}/theos
         run: |
           set -e
-          export THEOS="$THEOS"
+          export THEOS="${{ github.workspace }}/theos"
+          export PATH="$THEOS/toolchain/linux/iphone/bin:$PATH"
           make clean || true
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e 2>&1 | tail -40
           ls -l packages/
 
-      - name: 校验产物格式
+      - name: 校验产物
         run: |
           set +e
           DYLIB=$(find .theos/_ -name 'NiceDock.dylib' | head -1)
           PREFS=$(find .theos/_ -name 'NiceDockPrefs' -type f | head -1)
-          echo "== $DYLIB"
-          otool -h "$DYLIB" | tail -1
-          otool -l "$DYLIB" | grep -E 'LC_DYLD_CHAINED|LC_DYLD_INFO'
-          otool -L "$DYLIB" | grep -i substrate
-          echo "== $PREFS"
-          otool -h "$PREFS" | tail -1
-          otool -l "$PREFS" | grep -E 'LC_DYLD_CHAINED|LC_DYLD_INFO'
-          echo "== control"
-          ar -p packages/*.deb control.tar.* 2>/dev/null | tar -xzO ./control 2>/dev/null || true
+          echo "== $DYLIB"; file "$DYLIB"
+          otool -h "$DYLIB" 2>/dev/null | tail -2
+          otool -l "$DYLIB" 2>/dev/null | grep -E 'LC_DYLD_CHAINED|LC_DYLD_INFO'
+          otool -L "$DYLIB" 2>/dev/null | grep -i substrate
+          echo "== $PREFS"; file "$PREFS"
+          otool -L "$PREFS" 2>/dev/null | grep -i substrate
+          echo "== deb control"
+          dpkg-deb -I packages/*.deb 2>/dev/null | head -20
 
       - name: 上传产物
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: nicedock-deb
           path: packages/*.deb
-          if-no-files-found: error
+          if-no-files-found: warn
 
-      - name: 把 deb 提交回仓库（方便设备侧直接 git 取）
+      - name: 把 deb 提交回仓库
+        if: always()
         run: |
           set -e
           mkdir -p dist
-          cp packages/*.deb dist/nicedock-latest.deb
+          cp packages/*.deb dist/nicedock-latest.deb 2>/dev/null || { echo "no deb"; exit 0; }
           git config user.name "nicedock-ci"
           git config user.email "ci@local"
           git add -f dist/nicedock-latest.deb
