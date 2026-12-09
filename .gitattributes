@@ -1,0 +1,11 @@
+* text=auto
+control text eol=lf
+layout/DEBIAN/* text eol=lf
+Makefile text eol=lf
+*.xm text eol=lf
+*.h text eol=lf
+*.m text eol=lf
+*.plist text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.png binary
