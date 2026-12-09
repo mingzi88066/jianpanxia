@@ -1,0 +1,9 @@
+Package: com.nicedock.nicedock
+Name: NiceDock
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 15.0), preferenceloader
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 键盘 Dock 栏多功能快捷键 / 常用语分组 / 剪贴板历史 —— NiceLogX 同名功能的 roothide 复刻版
+Maintainer: nicedock
+Author: nicedock
+Section: Tweaks

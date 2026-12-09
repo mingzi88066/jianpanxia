@@ -1,0 +1,59 @@
+name: Build NiceDock (roothide)
+
+# 在云端出 roothide 的 deb 包：
+#   Actions -> Build NiceDock (roothide) -> Run workflow
+# 产物在 job 的 Artifacts 里（NiceDock-roothide-deb）。
+#
+# 说明：roothide 的 Theos 分叉 + 官方 iOS SDK 即可交叉编译；
+#       如果 macOS runner 上没有装 Theos 工具链，下面会自动 clone 一份。
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    env:
+      THEOS: ${{ github.workspace }}/theos
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: 安装 roothide Theos
+        run: |
+          set -e
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+
+      - name: 安装 iOS SDK
+        run: |
+          set -e
+          mkdir -p "$THEOS/sdks"
+          curl -fsSL -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
+          unzip -q /tmp/sdks.zip -d /tmp
+          cp -R /tmp/sdks-master/iPhoneOS*.sdk "$THEOS/sdks/" || true
+          # 如果上面的 SDK 下载失败，退回使用 Xcode 自带 SDK
+          if [ -z "$(ls -A "$THEOS/sdks")" ]; then
+            SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+            ln -s "$SDK" "$THEOS/sdks/$(basename "$SDK")"
+          fi
+          ls "$THEOS/sdks"
+
+      - name: 编译打包
+        run: |
+          set -e
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+          ls -l packages/
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: NiceDock-roothide-deb
+          path: packages/*.deb
+          if-no-files-found: error

@@ -1,0 +1,14 @@
+# Theos build output
+.theos/
+packages/
+obj/
+*.deb
+*.dylib
+*.o
+
+# 让空的 PreferenceBundles 目录也能进仓库
+!layout/Library/PreferenceBundles/
+
+# macOS / Windows 杂项
+.DS_Store
+Thumbs.db
