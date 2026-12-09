@@ -232,6 +232,12 @@ static void NDDiagnoseOnce(void) {
 
 %ctor {
     @autoreleasepool {
+        NDLog(@"===== NiceDock 1.0.0 已注入 pid=%d %@ =====",
+              getpid(), [[NSProcessInfo processInfo] processName]);
+        NDLog(@"bundle=%@ UIKit=%@",
+              [[NSBundle mainBundle] bundleIdentifier],
+              NSClassFromString(@"UIKeyboardDockView") ? @"有 UIKeyboardDockView" : @"无 UIKeyboardDockView");
+
         [[NDSettings shared] reload];
 
         // 设置界面改完之后的通知（Darwin 通知可以跨进程）

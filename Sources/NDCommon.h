@@ -16,9 +16,19 @@
 #define ND_LOG_ENABLED 1
 #endif
 
+// 同时写 NSLog 与 /var/mobile/Library/Logs/NiceDock.log（实现见 NDLog.m）
+#ifdef __cplusplus
+extern "C" {
+#endif
+void NDLogWrite(NSString *msg);
+void NDLogReset(void);
+#ifdef __cplusplus
+}
+#endif
+
 #if ND_LOG_ENABLED
-#define NDLog(fmt, ...) NSLog((@"[NiceDock] " fmt), ##__VA_ARGS__)
-#define NDLogIf(cond, fmt, ...) do { if (cond) NSLog((@"[NiceDock] " fmt), ##__VA_ARGS__); } while (0)
+#define NDLog(fmt, ...) NDLogWrite([NSString stringWithFormat:fmt, ##__VA_ARGS__])
+#define NDLogIf(cond, fmt, ...) do { if (cond) NDLogWrite([NSString stringWithFormat:fmt, ##__VA_ARGS__]); } while (0)
 #else
 #define NDLog(fmt, ...) do {} while (0)
 #define NDLogIf(cond, fmt, ...) do {} while (0)

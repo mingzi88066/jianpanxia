@@ -97,3 +97,53 @@ make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
 ```
 
 安装：`dpkg -i <deb>`（或 Sileo/Filza），随后 `killall -9 SpringBoard`。
+
+---
+
+## 五、真机现场诊断（2026-12-09 21:20~21:55，MCP 直连 iPhone16,2 / iOS 17.0.2 / roothide）
+
+### 现象
+1. **设置页闪退**：`Preferences-*.ips` 是 `EXC_BAD_ACCESS / SIGBUS`，栈为
+   `readClass(objc_class*) ← map_images_nolock ← dlopen(NiceDockPrefs.bundle)`。
+   崩溃发生在 dyld 加载我们编的 ObjC 镜像、objc 处理类列表时，业务代码还没执行。
+2. **tweak 完全不注入**：用自写探针 `ndtest <dylib>` 直接 dlopen 装好的 `NiceDock.dylib`，
+   同样 SIGBUS 在同一处 —— 不是 libhooker 不注入，而是镜像一加载就崩。
+
+### 对照实验（均在手机本地执行）
+- 原版 `NiceLogX.dylib`（Xcode 编的）dlopen **5/5 成功**；
+- 纯 C bundle、带虚表的 C++ bundle：**成功**；
+- 最小 ObjC bundle（一个空类，clang16 编）：**5/5 SIGBUS**；
+- 加分类 / 加协议 / 非 ARC / `-O0` / `-fptrauth-abi-version=0` /
+  `-fobjc-runtime=ios-13.0|11.0` / `-Wl,-no_fixup_chains` / minos 14.0 /
+  arm64 切片 / 清零 `__objc_imageinfo` flags / 手工重新链接：**全部无效**。
+
+### 根因
+设备自带 **clang 16（Procursus）+ ld64 951.9** 产出的 ObjC 镜像里，`class_ro_t` 的
+`name` 字段是 **32 位相对偏移**（实测值 `0x00007ff9`，正好等于 `__objc_classname`
+节的 vmaddr），而 iOS 17.0.2 的 libobjc 仍按**绝对指针**解释 → 解引用 `0x7ff9`
+→ SIGBUS。C/C++ 镜像没有这套元数据，所以正常；原版是 Xcode 的 clang/ld 编的，布局正确。
+
+**结论：手机上这套工具链编不出 iOS 17.0.2 能加载的 ObjC 镜像，出包必须走 macOS + Xcode。**
+
+### 本轮顺带修好的（已进仓库）
+- `Makefile` / `prefs/Makefile`：`ARCHS=arm64e`（arm64 切片会被 arm64e 进程拒绝）；
+  去掉本机不存在的 `THEOS_PACKAGE_SCHEME=roothide`。
+- substrate 依赖路径：把 Theos 的 `vendor/lib/CydiaSubstrate.framework/CydiaSubstrate.tbd`
+  与 `vendor/lib/iphone/rootless/...` 的 `install-name` 改成 `/usr/lib/libsubstrate.dylib`
+  （roothide 上该路径软链到 `libhooker.dylib`）。原来指向
+  `/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate`，dyld 找不到会**跳过整个 dylib**。
+- 新增 `Sources/NDLog.m`：日志同时写 `NSLog` 与 `/var/mobile/Library/Logs/NiceDock.log`，
+  无 Console 也能读；`NDLogWrite` 用 `extern "C"`（`.xm` 按 ObjC++ 编译）。
+- `%ctor` 启动打点（pid / 进程名 / 是否存在 `UIKeyboardDockView`），确认注入用。
+- `control` 的 `Architecture: iphoneos-arm64e`（否则 dpkg 拒装）。
+
+### 下一步
+1. 出包改到 **macOS + Xcode clang/ld**（或 GitHub Actions 的 macOS runner），设备只负责安装联调。
+2. Mac 侧命令：
+   ```bash
+   export THEOS=~/theos
+   cd NiceDock
+   make package FINALPACKAGE=1 ARCHS=arm64e TARGET=iphone:clang:latest:15.0
+   ```
+3. 装完 `killall -9 SpringBoard`，看 `/var/mobile/Library/Logs/NiceDock.log` 里是否出现
+   `===== NiceDock 1.0.0 已注入 =====`。
