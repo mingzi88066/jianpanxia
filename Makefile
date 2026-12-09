@@ -19,14 +19,11 @@ NiceDock_FILES = Tweak.xm \
                  Sources/NDStore.m \
                  Sources/NDActions.m \
                  Sources/NDDockBar.m
-# 关键：arm64e 上 clang 默认 ptrauth ABI v1，产出的 ObjC 元数据在这台
-# iOS 17.0.2 + roothide 的组合上会被 dyld 加载时 SIGBUS（readClass 崩）。
-# 实测 -fptrauth-abi-version=0 编出的 ObjC bundle 可以正常 dlopen。
-NiceDock_CFLAGS = -fobjc-arc -fptrauth-abi-version=0                   -I$(THEOS_PROJECT_DIR)/Sources -Wno-objc-missing-super-calls
+# 用官方 clang/ld（Xcode）出包；设备上的 clang16 + ld64 产出的 ObjC 镜像
+# 会在 dyld 处理 __objc_classlist 时 SIGBUS，已实测排除所有编译开关，
+# 属于该工具链本身的问题，不再在设备上编译。
+NiceDock_CFLAGS = -fobjc-arc -I$(THEOS_PROJECT_DIR)/Sources -Wno-objc-missing-super-calls
 NiceDock_FRAMEWORKS = UIKit CoreGraphics QuartzCore
-# 链接阶段也要带上，否则 clang 驱动默认 abi=1 会重新开启 chained fixups
-# 必须走到链接命令行（clang 驱动）才生效：abi=0 时 ld 不再写 chained fixups
-_THEOS_INTERNAL_LDFLAGS += -fptrauth-abi-version=0
 NiceDock_PRIVATE_FRAMEWORKS = 
 
 SUBPROJECTS += prefs

@@ -1,16 +1,19 @@
-name: Build NiceDock (roothide)
+name: build-deb
 
-# 在云端出 roothide 的 deb 包：
-#   Actions -> Build NiceDock (roothide) -> Run workflow
-# 产物在 job 的 Artifacts 里（NiceDock-roothide-deb）。
+# 在 macOS runner 上用官方 clang/ld（Xcode）出包。
+# 设备自带的 clang16 + ld64 951.9 产出的 ObjC 镜像会在 dyld 处理
+# __objc_classlist 时 SIGBUS（已实测排除所有编译开关），所以出包必须在
+# 官方工具链上做；设备端只负责签名、安装、联调。
 #
-# 说明：roothide 的 Theos 分叉 + 官方 iOS SDK 即可交叉编译；
-#       如果 macOS runner 上没有装 Theos 工具链，下面会自动 clone 一份。
+# 产物：packages/*.deb（Artifacts）+ dist/nicedock-latest.deb（提交回仓库）
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,7 +26,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: 选择 Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcrun clang --version | head -2
+          ld -v 2>&1 | head -2
 
       - name: 安装 roothide Theos
         run: |
@@ -31,29 +37,64 @@ jobs:
           git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
           echo "$THEOS/bin" >> "$GITHUB_PATH"
 
-      - name: 安装 iOS SDK
+      - name: 安装 iOS SDK (16.5)
         run: |
           set -e
           mkdir -p "$THEOS/sdks"
-          curl -fsSL -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
-          unzip -q /tmp/sdks.zip -d /tmp
-          cp -R /tmp/sdks-master/iPhoneOS*.sdk "$THEOS/sdks/" || true
-          # 如果上面的 SDK 下载失败，退回使用 Xcode 自带 SDK
+          git clone --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/tsdks
+          cd /tmp/tsdks && git sparse-checkout set iPhoneOS16.5.sdk
+          cp -R /tmp/tsdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
+          # 兜底：没有 16.5 就用 Xcode 自带 SDK
           if [ -z "$(ls -A "$THEOS/sdks")" ]; then
             SDK=$(xcrun --sdk iphoneos --show-sdk-path)
             ln -s "$SDK" "$THEOS/sdks/$(basename "$SDK")"
           fi
           ls "$THEOS/sdks"
 
+      - name: 修正 substrate 依赖路径（roothide 上软链到 libhooker）
+        run: |
+          set -e
+          find "$THEOS/vendor/lib" -name 'CydiaSubstrate.tbd' -exec \
+            sed -i '' 's|^install-name:.*|install-name:    /usr/lib/libsubstrate.dylib|' {} \;
+          grep -h install-name $(find "$THEOS/vendor/lib" -name 'CydiaSubstrate.tbd') || true
+
       - name: 编译打包
         run: |
           set -e
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+          export THEOS="$THEOS"
+          make clean || true
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e
           ls -l packages/
+
+      - name: 校验产物格式
+        run: |
+          set +e
+          DYLIB=$(find .theos/_ -name 'NiceDock.dylib' | head -1)
+          PREFS=$(find .theos/_ -name 'NiceDockPrefs' -type f | head -1)
+          echo "== $DYLIB"
+          otool -h "$DYLIB" | tail -1
+          otool -l "$DYLIB" | grep -E 'LC_DYLD_CHAINED|LC_DYLD_INFO'
+          otool -L "$DYLIB" | grep -i substrate
+          echo "== $PREFS"
+          otool -h "$PREFS" | tail -1
+          otool -l "$PREFS" | grep -E 'LC_DYLD_CHAINED|LC_DYLD_INFO'
+          echo "== control"
+          ar -p packages/*.deb control.tar.* 2>/dev/null | tar -xzO ./control 2>/dev/null || true
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: NiceDock-roothide-deb
+          name: nicedock-deb
           path: packages/*.deb
           if-no-files-found: error
+
+      - name: 把 deb 提交回仓库（方便设备侧直接 git 取）
+        run: |
+          set -e
+          mkdir -p dist
+          cp packages/*.deb dist/nicedock-latest.deb
+          git config user.name "nicedock-ci"
+          git config user.email "ci@local"
+          git add -f dist/nicedock-latest.deb
+          git commit -m "ci: build $(basename $(ls packages/*.deb | head -1))" || echo "no changes"
+          git push || true
