@@ -57,16 +57,22 @@ jobs:
         env:
           THEOS: ${{ github.workspace }}/theos
         run: |
-          set -e
+          # pipefail 必须开：否则 `make ... | tail` 的退出码来自 tail，打包失败也会假绿。
+          set -euo pipefail
           export THEOS="${{ github.workspace }}/theos"
           export PATH="$THEOS/toolchain/linux/iphone/bin:$PATH"
+          # Windows 上 git 容易丢可执行位，dpkg-deb 会拒：postinst 必须 0555~0775
+          find layout/DEBIAN -type f -exec chmod 755 {} + 2>/dev/null || true
+          chmod 755 layout/DEBIAN/postinst 2>/dev/null || true
           make clean || true
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e 2>&1 | tail -40
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e 2>&1 | tee /tmp/build.log | tail -40
           ls -l packages/
 
       - name: 校验产物
         run: |
-          set +e
+          # 没有 deb 就让 job 红，不再假绿
+          set -e
+          ls -l packages/*.deb
           DYLIB=$(find .theos/_ -name 'NiceDock.dylib' | head -1)
           PREFS=$(find .theos/_ -name 'NiceDockPrefs' -type f | head -1)
           echo "== $DYLIB"; file "$DYLIB"
